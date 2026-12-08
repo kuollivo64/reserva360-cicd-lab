@@ -85,6 +85,11 @@ jobs:
           else
             npm install
           fi
+      - name: Download built application
+        uses: actions/download-artifact@v4
+        with:
+          name: reserva360-build
+          path: dist/
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - run: npm run test:ui
