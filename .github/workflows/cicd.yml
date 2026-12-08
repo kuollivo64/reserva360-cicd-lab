@@ -1,0 +1,146 @@
+name: Reserva360 CI-CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build application
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reserva360-build
+          path: dist/
+          if-no-files-found: error
+
+  unit-tests:
+    name: Unit tests
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+      - run: npm run test:unit
+
+  api-tests:
+    name: API tests
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+      - run: npm run test:api
+
+  ui-tests:
+    name: UI E2E tests
+    needs: [unit-tests, api-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - run: npm run test:ui
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  quality-gate:
+    name: Quality Gate
+    needs: [build, unit-tests, api-tests, ui-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful build and test suites
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          UNIT_RESULT: ${{ needs.unit-tests.result }}
+          API_RESULT: ${{ needs.api-tests.result }}
+          UI_RESULT: ${{ needs.ui-tests.result }}
+        run: |
+          echo "Build: $BUILD_RESULT | Unit: $UNIT_RESULT | API: $API_RESULT | UI: $UI_RESULT"
+          for result in "$BUILD_RESULT" "$UNIT_RESULT" "$API_RESULT" "$UI_RESULT"; do
+            if [ "$result" != success ]; then
+              echo "::error::El build y las tres suites deben finalizar correctamente."
+              exit 1
+            fi
+          done
+
+  deploy:
+    name: Deploy
+    needs: quality-gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request Render deployment or simulate
+        env:
+          RENDER_DEPLOY_ENABLED: ${{ vars.RENDER_DEPLOY_ENABLED }}
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ "$RENDER_DEPLOY_ENABLED" != true ]; then
+            echo "Despliegue simulado. Quality Gate aprobado."
+            exit 0
+          fi
+
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "::error::Falta configurar el secreto RENDER_DEPLOY_HOOK."
+            exit 1
+          fi
+
+          curl --fail --silent --show-error --max-time 30 --output /dev/null \
+            -X POST "$RENDER_DEPLOY_HOOK"
+          echo "Render aceptó la solicitud de despliegue."
